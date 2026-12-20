@@ -198,7 +198,9 @@ class DeviceReader:
 
             return parsed_data
 
-    async def _async_send_command(self, registers: DeviceRegister) -> bytes:
+    async def _async_send_command(
+        self, registers: DeviceRegister, *, strict: bool = False
+    ) -> bytes:
         """Send command and return response"""
         self.current_registers = registers
         self.notify_response = bytearray()
@@ -210,6 +212,8 @@ class DeviceReader:
         # Encrypt command
         if self.config.use_encryption is True:
             if not self.encryption.is_ready_for_commands:
+                if strict:
+                    raise RuntimeError("Encrypted session not ready")
                 return bytes()
             command_bytes = self.encryption.aes_encrypt(
                 command_bytes, self.encryption.secure_aes_key, None
@@ -227,7 +231,9 @@ class DeviceReader:
             self.logger.debug("Got response")
 
             return cast(bytes, res)
-        except:
+        except Exception:
+            if strict:
+                raise
             self.logger.warning("Error while reading data")
 
         return bytes()
@@ -258,7 +264,7 @@ class DeviceReader:
         if self.config.use_encryption is True:
             message = Message(data)
 
-            if message.is_pre_key_exchange:
+            if not self.encrypted_buffer and message.is_pre_key_exchange:
                 message.verify_checksum()
 
                 if message.type == MessageType.CHALLENGE:
@@ -331,7 +337,7 @@ class DeviceReader:
         # Save data
         self.notify_response.extend(data)
 
-        if self.notify_future is None:
+        if self.notify_future is None or self.notify_future.done():
             return
 
         self.notify_future.set_result(self.notify_response)

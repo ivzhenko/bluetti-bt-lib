@@ -218,7 +218,6 @@ class BluettiEncryption:
         decrypted = decryptor.update(encrypted) + decryptor.finalize()
         decrypted = decrypted[:data_len]
 
-        _LOGGER.debug(">PLAIN " + decrypted.hex())
         return decrypted
 
     def aes_encrypt(self, data: bytes, aes_key: bytes | None, iv: bytes | None):
@@ -237,7 +236,6 @@ class BluettiEncryption:
         encrypted = encryptor.update(data) + encryptor.finalize()
         encrypted = message_header + encrypted
 
-        _LOGGER.debug("PLAIN> " + data.hex())
         return encrypted
 
     def msg_challenge(self, message: Message) -> bytes | None:
@@ -251,8 +249,6 @@ class BluettiEncryption:
         static_key = bytes.fromhex(LOCAL_AES_KEY)
         self.unsecure_aes_key = hexxor(self.unsecure_aes_iv, static_key)
 
-        _LOGGER.info("Unsecure iv  " + self.unsecure_aes_iv.hex())
-        _LOGGER.info("Unsecure key " + self.unsecure_aes_key.hex())
 
         body = bytes.fromhex("0204") + self.unsecure_aes_iv[8:12]
         return b"".join([KEX_MAGIC, body, hexsum(body, 2)])
@@ -286,7 +282,6 @@ class BluettiEncryption:
             raise ValueError("Key acceptance response is not 0")
 
         self.secure_aes_key = self.my_privkey.exchange(ec.ECDH(), self.peer_pubkey)
-        _LOGGER.info("Secure key   " + self.secure_aes_key.hex())
 
     def getKeyIv(self):
         return (
