@@ -55,6 +55,8 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         key = self.crypto.secure_aes_key
         self.sent.append(bytes(self.crypto.aes_decrypt(payload, key, None)))
         response = self.responses.pop(0)
+        if response is None:
+            return  # Simulate a dropped BLE notification.
         encrypted = self.crypto.aes_encrypt(response, key, None)
         notify = self.client.start_notify.await_args.args[1]
         for part in (encrypted[:1], encrypted[1:20], encrypted[20:]):
@@ -141,6 +143,17 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.client.write_gatt_char.side_effect = asyncio.CancelledError()
         with self.assertRaises(asyncio.CancelledError):
             await self.writer.write(MODE, "silent")
+        self.assertFalse(self.writer.polling_lock.locked())
+        self.client.stop_notify.assert_awaited_once()
+        self.client.disconnect.assert_awaited_once()
+
+    async def test_missing_write_acknowledgement_never_retries(self):
+        self.responses = [STANDARD, None]
+        with patch("bluetti_bt_lib.bluetooth.device_session.RESPONSE_TIMEOUT_SECONDS", 0.1):
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.writer.write(MODE, "silent")
+
+        self.assertEqual(self.sent, [READ, SET_SILENT])
         self.assertFalse(self.writer.polling_lock.locked())
         self.client.stop_notify.assert_awaited_once()
         self.client.disconnect.assert_awaited_once()
