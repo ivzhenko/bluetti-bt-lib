@@ -195,3 +195,28 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.responses = [register_response(1)]
         await self.writer.write(FieldName.CTRL_AC.value, True)
         self.assertEqual(len(self.sent), 1)
+
+    async def test_shutdown_is_a_single_command_without_readback(self):
+        shutdown = bytes.fromhex("010607DD0001D944")
+        self.responses = [shutdown]
+        await self.writer.write(FieldName.CTRL_POWER_OFF.value, True)
+        self.assertEqual(self.sent, [shutdown])
+
+    async def test_shutdown_rejects_non_boolean_and_false(self):
+        for value in (False, 1, "true", None):
+            with self.assertRaises(ValueError):
+                await self.writer.write(FieldName.CTRL_POWER_OFF.value, value)
+        self.client.start_notify.assert_not_awaited()
+
+    async def test_shutdown_without_echo_never_retries(self):
+        self.responses = [None]
+        with patch("bluetti_bt_lib.bluetooth.device_session.RESPONSE_TIMEOUT_SECONDS", 0.1):
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.writer.write(FieldName.CTRL_POWER_OFF.value, True)
+        self.assertEqual(self.sent, [bytes.fromhex("010607DD0001D944")])
+
+    async def test_shutdown_rejects_wrong_echo(self):
+        self.responses = [SET_STANDARD]
+        with self.assertRaisesRegex(ValueError, "acknowledgement"):
+            await self.writer.write(FieldName.CTRL_POWER_OFF.value, True)
+        self.assertEqual(len(self.sent), 1)

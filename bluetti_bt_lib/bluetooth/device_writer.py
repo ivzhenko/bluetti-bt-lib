@@ -95,6 +95,11 @@ class DeviceWriter:
         if field == FieldName.CTRL_CHARGING_MODE.value:
             address = AC180P.CHARGING_MODE_REGISTER
             requested = AC180P.charging_mode(value).value
+        elif field == FieldName.CTRL_POWER_OFF.value:
+            if value is not True:
+                raise ValueError("Power off requires explicit True")
+            address = AC180P.POWER_OFF_REGISTER
+            requested = AC180P.SHUTDOWN_COMMAND
         elif field in AC180P.OUTPUT_REGISTERS:
             if not isinstance(value, bool):
                 raise ValueError("AC180P output state must be a boolean")
@@ -114,6 +119,10 @@ class DeviceWriter:
                         encrypted=True,
                         create_future=asyncio.get_running_loop().create_future,
                     ) as session:
+                        if address == AC180P.POWER_OFF_REGISTER:
+                            # One-shot command. A disconnect is not proof of shutdown.
+                            command.validate_echo(await session.exchange(command))
+                            return
                         await self._write_and_verify(session, command)
             finally:
                 async with async_timeout.timeout(CLEANUP_TIMEOUT_SECONDS):

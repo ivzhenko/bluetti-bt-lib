@@ -8,6 +8,8 @@ class AC180P(BaseDeviceV2):
         FieldName.CTRL_AC.value: 2011,
         FieldName.CTRL_DC.value: 2012,
     }
+    POWER_OFF_REGISTER = 2013
+    SHUTDOWN_COMMAND = 1
     CHARGING_MODE_REGISTER = 2020
     SUPPORTED_CHARGING_MODES = (
         ChargingMode.STANDARD,
