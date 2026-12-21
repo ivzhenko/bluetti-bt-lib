@@ -4,6 +4,10 @@ from ..fields import FieldName, UIntField, SwitchField, SelectField, DecimalFiel
 
 
 class AC180P(BaseDeviceV2):
+    OUTPUT_REGISTERS = {
+        FieldName.CTRL_AC.value: 2011,
+        FieldName.CTRL_DC.value: 2012,
+    }
     CHARGING_MODE_REGISTER = 2020
     SUPPORTED_CHARGING_MODES = (
         ChargingMode.STANDARD,
@@ -33,8 +37,8 @@ class AC180P(BaseDeviceV2):
                 UIntField(FieldName.DC_INPUT_POWER, 144),
                 UIntField(FieldName.AC_INPUT_POWER, 146),
                 DecimalField(FieldName.AC_INPUT_VOLTAGE, 1314, 1),
-                SwitchField(FieldName.CTRL_AC, 2011),
-                SwitchField(FieldName.CTRL_DC, 2012),
+                SwitchField(FieldName.CTRL_AC, self.OUTPUT_REGISTERS[FieldName.CTRL_AC.value]),
+                SwitchField(FieldName.CTRL_DC, self.OUTPUT_REGISTERS[FieldName.CTRL_DC.value]),
                 SelectField(
                     FieldName.CTRL_CHARGING_MODE,
                     self.CHARGING_MODE_REGISTER,

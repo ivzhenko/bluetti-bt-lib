@@ -8,7 +8,6 @@ from bleak.exc import BleakError
 from .device_session import CLEANUP_TIMEOUT_SECONDS, DeviceSession
 from ..const import WRITE_UUID
 from ..devices.ac180p import AC180P
-from ..enums import ChargingMode
 from ..fields import FieldName
 from ..registers import ReadableRegisters, WriteableRegister
 from ..base_devices import BluettiDevice
@@ -43,7 +42,7 @@ class DeviceWriter:
 
     async def write(self, field: str, value: Any):
         if self.config.use_encryption:
-            return await self._write_charging_mode(field, value)
+            return await self._write_encrypted(field, value)
 
         available_fields = [f.name for f in self.bluetti_device.fields]
         if field not in available_fields:
@@ -89,14 +88,22 @@ class DeviceWriter:
                 await self.client.disconnect()
                 self.logger.debug("Disconnected from device")
 
-    async def _write_charging_mode(self, field: str, value: Any) -> None:
-        if (
-            not isinstance(self.bluetti_device, AC180P)
-            or field != FieldName.CTRL_CHARGING_MODE.value
-        ):
-            raise ValueError("Encrypted writes support only AC180P charging mode")
+    async def _write_encrypted(self, field: str, value: Any) -> None:
+        if not isinstance(self.bluetti_device, AC180P):
+            raise ValueError("Encrypted writes require AC180P")
 
-        mode = self.bluetti_device.charging_mode(value)
+        if field == FieldName.CTRL_CHARGING_MODE.value:
+            address = AC180P.CHARGING_MODE_REGISTER
+            requested = AC180P.charging_mode(value).value
+        elif field in AC180P.OUTPUT_REGISTERS:
+            if not isinstance(value, bool):
+                raise ValueError("AC180P output state must be a boolean")
+            address = AC180P.OUTPUT_REGISTERS[field]
+            requested = int(value)
+        else:
+            raise ValueError(f"Unsupported encrypted field: {field}")
+
+        command = WriteableRegister(address, requested)
         async with self.polling_lock:
             try:
                 async with async_timeout.timeout(self.config.timeout):
@@ -107,31 +114,37 @@ class DeviceWriter:
                         encrypted=True,
                         create_future=asyncio.get_running_loop().create_future,
                     ) as session:
-                        await self._write_and_verify(session, mode)
+                        await self._write_and_verify(session, command)
             finally:
                 async with async_timeout.timeout(CLEANUP_TIMEOUT_SECONDS):
                     await self.client.disconnect()
 
     @staticmethod
-    async def _read_mode(session: DeviceSession) -> ChargingMode:
-        request = ReadableRegisters(AC180P.CHARGING_MODE_REGISTER, quantity=1)
+    async def _read_setting(session: DeviceSession, address: int) -> int:
+        request = ReadableRegisters(address, quantity=1)
         body = request.validated_body(await session.exchange(request))
-        return AC180P.charging_mode(int.from_bytes(body, "big"))
+        value = int.from_bytes(body, "big")
+        if address == AC180P.CHARGING_MODE_REGISTER:
+            return AC180P.charging_mode(value).value
+        if value not in (0, 1):
+            raise ValueError(f"Invalid output state at register {address}: {value}")
+        return value
 
     async def _write_and_verify(
-        self, session: DeviceSession, requested: ChargingMode
+        self, session: DeviceSession, command: WriteableRegister
     ) -> None:
-        if await self._read_mode(session) == requested:
+        if await self._read_setting(session, command.address) == command.value:
             return
 
-        command = WriteableRegister(AC180P.CHARGING_MODE_REGISTER, requested.value)
         command.validate_echo(await session.exchange(command))
 
-        # Firmware may apply a change asynchronously. Retry only the read.
+        # Allow delayed application without ever repeating a write.
         for delay in READBACK_DELAYS_SECONDS:
             await asyncio.sleep(delay)
-            actual = await self._read_mode(session)
-            if actual == requested:
+            actual = await self._read_setting(session, command.address)
+            if actual == command.value:
                 return
 
-        raise ValueError(f"Expected charging mode {requested.name}, got {actual.name}")
+        raise ValueError(
+            f"Expected register {command.address} to be {command.value}, got {actual}"
+        )

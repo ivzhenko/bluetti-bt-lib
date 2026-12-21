@@ -1,4 +1,4 @@
-"""Test AC180P mode changes using a simulated, already negotiated BLE session."""
+"""Test AC180P commands using a simulated, already negotiated BLE session."""
 
 import asyncio
 import unittest
@@ -8,7 +8,7 @@ from bluetti_bt_lib import DeviceWriter, DeviceWriterConfig, FieldName
 from bluetti_bt_lib.bluetooth.encryption import BluettiEncryption
 from bluetti_bt_lib.devices.ac180p import AC180P
 from bluetti_bt_lib.enums import ChargingMode
-from bluetti_bt_lib.registers import WriteableRegister, modbus_crc
+from bluetti_bt_lib.registers import ReadableRegisters, WriteableRegister, modbus_crc
 
 
 MODE = FieldName.CTRL_CHARGING_MODE.value
@@ -20,7 +20,7 @@ SET_STANDARD = bytes.fromhex("010607E40000C889")
 SET_SILENT = bytes.fromhex("010607E400010949")
 
 
-def mode_response(value):
+def register_response(value):
     body = bytes((1, 3, 2, 0, value))
     return body + modbus_crc(body).to_bytes(2, "little")
 
@@ -67,13 +67,13 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
             with self.subTest(option=option):
                 self.sent.clear()
                 echo = bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, value))
-                self.responses = [mode_response((value + 1) % 3), echo, mode_response(value)]
+                self.responses = [register_response((value + 1) % 3), echo, register_response(value)]
                 await self.writer.write(MODE, option)
                 self.assertEqual(self.sent, [READ, echo, READ])
                 self.assertFalse(self.responses)
 
     async def test_no_write_if_already_set(self):
-        self.responses = [mode_response(1)]
+        self.responses = [register_response(1)]
         await self.writer.write(MODE, 1)
         self.assertEqual(self.sent, [READ])
 
@@ -82,11 +82,11 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.writer.write(MODE, option)
         with self.assertRaises(ValueError):
-            await self.writer.write(FieldName.CTRL_AC.value, False)
+            await self.writer.write(FieldName.CTRL_POWER_LIFTING.value, False)
         self.client.start_notify.assert_not_awaited()
 
     async def test_bad_crc_blocks_write(self):
-        self.responses = [mode_response(0)[:-1] + b"\x00"]
+        self.responses = [register_response(0)[:-1] + b"\x00"]
         with self.assertRaisesRegex(ValueError, "read response"):
             await self.writer.write(MODE, "SILENT")
         self.assertEqual(self.sent, [READ])
@@ -94,15 +94,15 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.client.disconnect.assert_awaited_once()
 
     async def test_wrong_echo_fails_without_retry(self):
-        self.responses = [mode_response(0), bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, 2))]
+        self.responses = [register_response(0), bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, 2))]
         with self.assertRaisesRegex(ValueError, "acknowledgement"):
             await self.writer.write(MODE, "SILENT")
         self.assertEqual(len(self.sent), 2)
 
     async def test_stale_readback_never_repeats_write(self):
         echo = bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, 1))
-        self.responses = [mode_response(0), echo] + [mode_response(0)] * 3
-        with self.assertRaisesRegex(ValueError, "Expected charging mode"):
+        self.responses = [register_response(0), echo] + [register_response(0)] * 3
+        with self.assertRaisesRegex(ValueError, "Expected register"):
             await self.writer.write(MODE, "SILENT")
         self.assertEqual(self.sent, [READ, echo, READ, READ, READ])
 
@@ -134,7 +134,7 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.sent, [READ])
 
     async def test_unknown_device_mode_blocks_write(self):
-        self.responses = [mode_response(ChargingMode.CUSTOM.value)]
+        self.responses = [register_response(ChargingMode.CUSTOM.value)]
         with self.assertRaises(ValueError):
             await self.writer.write(MODE, "silent")
         self.assertEqual(self.sent, [READ])
@@ -157,3 +157,41 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.writer.polling_lock.locked())
         self.client.stop_notify.assert_awaited_once()
         self.client.disconnect.assert_awaited_once()
+
+    async def test_dc_on_captured_frames(self):
+        read_dc = bytes.fromhex("010307DC00014484")
+        enable_dc = bytes.fromhex("010607DC00018884")
+        self.responses = [register_response(0), enable_dc, register_response(1)]
+        await self.writer.write(FieldName.CTRL_DC.value, True)
+        self.assertEqual(self.sent, [read_dc, enable_dc, read_dc])
+
+    async def test_each_output_and_direction(self):
+        for field, address in ((FieldName.CTRL_AC, 2011), (FieldName.CTRL_DC, 2012)):
+            for enabled in (True, False):
+                with self.subTest(field=field, enabled=enabled):
+                    self.sent.clear()
+                    read = bytes(ReadableRegisters(address, 1))
+                    echo = bytes(WriteableRegister(address, int(enabled)))
+                    self.responses = [
+                        register_response(int(not enabled)), echo,
+                        register_response(int(enabled)),
+                    ]
+                    await self.writer.write(field.value, enabled)
+                    self.assertEqual(self.sent, [read, echo, read])
+
+    async def test_output_rejects_ambiguous_inputs(self):
+        for value in ("off", "on", 0, 1, None):
+            with self.assertRaises(ValueError):
+                await self.writer.write(FieldName.CTRL_AC.value, value)
+        self.client.start_notify.assert_not_awaited()
+
+    async def test_unknown_output_state_prevents_write(self):
+        self.responses = [register_response(2)]
+        with self.assertRaisesRegex(ValueError, "Invalid output state"):
+            await self.writer.write(FieldName.CTRL_DC.value, True)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_unchanged_output_is_read_only(self):
+        self.responses = [register_response(1)]
+        await self.writer.write(FieldName.CTRL_AC.value, True)
+        self.assertEqual(len(self.sent), 1)
