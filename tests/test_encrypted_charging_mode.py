@@ -8,11 +8,16 @@ from bluetti_bt_lib import DeviceWriter, DeviceWriterConfig, FieldName
 from bluetti_bt_lib.bluetooth.encryption import BluettiEncryption
 from bluetti_bt_lib.devices.ac180p import AC180P
 from bluetti_bt_lib.enums import ChargingMode
-from bluetti_bt_lib.registers import ReadableRegisters, WriteableRegister, modbus_crc
+from bluetti_bt_lib.registers import WriteableRegister, modbus_crc
 
 
 MODE = FieldName.CTRL_CHARGING_MODE.value
-READ = bytes(ReadableRegisters(2020, 1))
+# Captured from an AC180P. Keep these independent of the request builder.
+READ = bytes.fromhex("010307E40001C549")
+STANDARD = bytes.fromhex("0103020000B844")
+SILENT = bytes.fromhex("01030200017984")
+SET_STANDARD = bytes.fromhex("010607E40000C889")
+SET_SILENT = bytes.fromhex("010607E400010949")
 
 
 def mode_response(value):
@@ -22,10 +27,6 @@ def mode_response(value):
 
 class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.crypto = BluettiEncryption()
-        self.crypto.secure_aes_key = bytes(range(32))
-        self.crypto.unsecure_aes_key = bytes(range(16))
-        self.crypto.peer_pubkey = object()
         self.client = AsyncMock()
         self.client.address = "00:11:22:33:44:55"
         self.client.is_connected = True
@@ -37,11 +38,18 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.sent = []
         self.responses = []
         factory = patch(
-            "bluetti_bt_lib.bluetooth.device_reader.BluettiEncryption",
-            return_value=self.crypto,
+            "bluetti_bt_lib.bluetooth.device_session.BluettiEncryption",
+            side_effect=self.new_session,
         )
         factory.start()
         self.addCleanup(factory.stop)
+
+    def new_session(self):
+        self.crypto = BluettiEncryption()
+        self.crypto.secure_aes_key = bytes(range(32))
+        self.crypto.unsecure_aes_key = bytes(range(16))
+        self.crypto.peer_pubkey = object()
+        return self.crypto
 
     async def reply(self, uuid, payload):
         key = self.crypto.secure_aes_key
@@ -56,7 +64,7 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         for option, value in (("STANDARD", 0), ("silent", 1), (ChargingMode.TURBO, 2)):
             with self.subTest(option=option):
                 self.sent.clear()
-                echo = bytes(WriteableRegister(2020, value))
+                echo = bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, value))
                 self.responses = [mode_response((value + 1) % 3), echo, mode_response(value)]
                 await self.writer.write(MODE, option)
                 self.assertEqual(self.sent, [READ, echo, READ])
@@ -68,7 +76,7 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [READ])
 
     async def test_reject_unsupported_commands_before_connecting(self):
-        for option in ("CUSTOM", 3, True, -1, "300W"):
+        for option in ("CUSTOM", ChargingMode.CUSTOM, 3, True, 1.0, -1, "300W"):
             with self.assertRaises(ValueError):
                 await self.writer.write(MODE, option)
         with self.assertRaises(ValueError):
@@ -84,13 +92,13 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         self.client.disconnect.assert_awaited_once()
 
     async def test_wrong_echo_fails_without_retry(self):
-        self.responses = [mode_response(0), bytes(WriteableRegister(2020, 2))]
+        self.responses = [mode_response(0), bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, 2))]
         with self.assertRaisesRegex(ValueError, "acknowledgement"):
             await self.writer.write(MODE, "SILENT")
         self.assertEqual(len(self.sent), 2)
 
     async def test_stale_readback_never_repeats_write(self):
-        echo = bytes(WriteableRegister(2020, 1))
+        echo = bytes(WriteableRegister(AC180P.CHARGING_MODE_REGISTER, 1))
         self.responses = [mode_response(0), echo] + [mode_response(0)] * 3
         with self.assertRaisesRegex(ValueError, "Expected charging mode"):
             await self.writer.write(MODE, "SILENT")
@@ -101,4 +109,38 @@ class TestEncryptedChargingMode(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.writer.write(MODE, "SILENT")
         self.assertFalse(self.writer.polling_lock.locked())
+        self.client.disconnect.assert_awaited_once()
+
+
+    async def test_captured_frames_and_delayed_application(self):
+        self.responses = [STANDARD, SET_SILENT, STANDARD, SILENT]
+        await self.writer.write(MODE, "silent")
+        self.assertEqual(self.sent, [READ, SET_SILENT, READ, READ])
+
+        self.sent.clear()
+        self.responses = [SILENT, SET_STANDARD, STANDARD]
+        await self.writer.write(MODE, "standard")
+        self.assertEqual(self.sent, [READ, SET_STANDARD, READ])
+
+    async def test_invalid_read_never_triggers_write(self):
+        for prefix in ("0203020000", "0104020000", "0103010000", "018302"):
+            body = bytes.fromhex(prefix)
+            self.responses = [body + modbus_crc(body).to_bytes(2, "little")]
+            self.sent.clear()
+            with self.assertRaisesRegex(ValueError, "read response"):
+                await self.writer.write(MODE, "silent")
+            self.assertEqual(self.sent, [READ])
+
+    async def test_unknown_device_mode_blocks_write(self):
+        self.responses = [mode_response(ChargingMode.CUSTOM.value)]
+        with self.assertRaises(ValueError):
+            await self.writer.write(MODE, "silent")
+        self.assertEqual(self.sent, [READ])
+
+    async def test_cancellation_releases_lock_and_subscription(self):
+        self.client.write_gatt_char.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.writer.write(MODE, "silent")
+        self.assertFalse(self.writer.polling_lock.locked())
+        self.client.stop_notify.assert_awaited_once()
         self.client.disconnect.assert_awaited_once()

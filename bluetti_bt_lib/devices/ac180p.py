@@ -4,6 +4,27 @@ from ..fields import FieldName, UIntField, SwitchField, SelectField, DecimalFiel
 
 
 class AC180P(BaseDeviceV2):
+    CHARGING_MODE_REGISTER = 2020
+    SUPPORTED_CHARGING_MODES = (
+        ChargingMode.STANDARD,
+        ChargingMode.SILENT,
+        ChargingMode.TURBO,
+    )
+
+    @classmethod
+    def charging_mode(cls, value: ChargingMode | str | int) -> ChargingMode:
+        """Normalize public input and validate values reported by the device."""
+        if isinstance(value, str):
+            mode = ChargingMode.__members__.get(value.upper())
+        elif type(value) is int:
+            mode = ChargingMode(value)
+        else:
+            mode = value
+
+        if not isinstance(mode, ChargingMode) or mode not in cls.SUPPORTED_CHARGING_MODES:
+            raise ValueError(f"Invalid AC180P charging mode: {value!r}")
+        return mode
+
     def __init__(self):
         super().__init__(
             [
@@ -14,7 +35,11 @@ class AC180P(BaseDeviceV2):
                 DecimalField(FieldName.AC_INPUT_VOLTAGE, 1314, 1),
                 SwitchField(FieldName.CTRL_AC, 2011),
                 SwitchField(FieldName.CTRL_DC, 2012),
-                SelectField(FieldName.CTRL_CHARGING_MODE, 2020, ChargingMode),
+                SelectField(
+                    FieldName.CTRL_CHARGING_MODE,
+                    self.CHARGING_MODE_REGISTER,
+                    ChargingMode,
+                ),
                 SwitchField(FieldName.CTRL_POWER_LIFTING, 2021),
             ],
         )

@@ -15,5 +15,10 @@ class WriteableRegister(DeviceRegister):
     def parse_response(self, response: bytes):
         return bytes(response[4:6])
 
+    def validate_echo(self, response: bytes) -> None:
+        """A single-register write must echo the entire request, including CRC."""
+        if response != bytes(self):
+            raise ValueError(f"Invalid Modbus write acknowledgement for register {self.address}")
+
     def __repr__(self):
         return f"WriteableRegister(address={self.address}, value={self.value:#04x})"
