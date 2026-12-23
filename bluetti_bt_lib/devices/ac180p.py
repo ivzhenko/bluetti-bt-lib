@@ -1,6 +1,33 @@
+import struct
+
 from ..base_devices import BaseDeviceV2
 from ..enums import ChargingMode
-from ..fields import FieldName, UIntField, SwitchField, SelectField, DecimalField
+from ..registers import ReadableRegisters
+from ..fields import DeviceField, FieldName, UIntField, SwitchField, SelectField, DecimalField
+
+
+class DischargeTimeField(DeviceField):
+    """AC180P reports the same estimate in both time words. Status selects its meaning."""
+
+    STATUS_REGISTER = 103
+    EMPTY_REGISTER = 105
+    DISCHARGING = 2
+    MINUTES_PER_HOUR = 60
+    INVALID_MINUTES = 0xFFFF
+
+    def __init__(self):
+        super().__init__(
+            FieldName.TIME_REMAINING,
+            self.STATUS_REGISTER,
+            self.EMPTY_REGISTER - self.STATUS_REGISTER + 1,
+        )
+
+    def parse(self, data: bytes) -> float | None:
+        status, _, minutes = struct.unpack(">HHH", data)
+        if status != self.DISCHARGING or minutes == self.INVALID_MINUTES:
+            return None
+        # TIME_REMAINING is expressed in hours across this library.
+        return minutes / self.MINUTES_PER_HOUR
 
 
 class AC180P(BaseDeviceV2):
@@ -32,8 +59,10 @@ class AC180P(BaseDeviceV2):
         return mode
 
     def __init__(self):
+        estimate = DischargeTimeField()
         super().__init__(
             [
+                estimate,
                 UIntField(FieldName.DC_OUTPUT_POWER, 140),
                 UIntField(FieldName.AC_OUTPUT_POWER, 142),
                 UIntField(FieldName.DC_INPUT_POWER, 144),
@@ -49,3 +78,12 @@ class AC180P(BaseDeviceV2):
                 SwitchField(FieldName.CTRL_POWER_LIFTING, 2021),
             ],
         )
+
+        # Extend the existing SOC read instead of introducing another BLE round trip.
+        soc = next(field for field in self.fields if field.name == FieldName.BATTERY_SOC.value)
+        self.polling_registers = [
+            ReadableRegisters(soc.address, soc.size + estimate.size)
+            if request.starting_address == soc.address else request
+            for request in self.polling_registers
+            if request.starting_address != estimate.address
+        ]
