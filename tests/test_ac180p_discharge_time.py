@@ -37,3 +37,17 @@ class TestDischargeTime(unittest.TestCase):
     def test_short_response_never_invents_estimate(self):
         data = self.station.parse(102, struct.pack(">3H", 80, 2, 565))
         self.assertNotIn(FieldName.TIME_REMAINING.value, data)
+
+    def test_time_to_full_from_charging_snapshot(self):
+        data = self.station.parse(102, struct.pack(">4H", 89, 1, 50, 50))
+        self.assertEqual(data[FieldName.TIME_TO_FULL.value], 50)
+        self.assertIsNone(data[FieldName.TIME_REMAINING.value])
+
+    def test_charge_estimate_uses_register_104(self):
+        data = self.station.parse(102, struct.pack(">4H", 62, 1, 126, 0))
+        self.assertEqual(data[FieldName.TIME_TO_FULL.value], 126)
+
+    def test_no_charge_estimate_at_idle_or_during_discharge(self):
+        for snapshot in ((100, 0, 8659, 8659), (80, 2, 565, 565), (89, 1, 65535, 50)):
+            data = self.station.parse(102, struct.pack(">4H", *snapshot))
+            self.assertIsNone(data[FieldName.TIME_TO_FULL.value])

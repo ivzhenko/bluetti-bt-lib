@@ -59,6 +59,7 @@ FIELD_UNIT: Dict[FieldName, str] = {
     FieldName.SM_P3_CURRENT: "A",
     FieldName.SM_P3_POWER: "W",
     FieldName.SM_P3_VOLTAGE: "V",
+    FieldName.TIME_TO_FULL: "min",
     FieldName.TIME_REMAINING: "h",
     # Battery pack fields
     FieldName.PACK_BATTERY_SOC: "%",

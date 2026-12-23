@@ -6,28 +6,32 @@ from ..registers import ReadableRegisters
 from ..fields import DeviceField, FieldName, UIntField, SwitchField, SelectField, DecimalField
 
 
-class DischargeTimeField(DeviceField):
+class BatteryEstimateField(DeviceField):
     """AC180P reports the same estimate in both time words. Status selects its meaning."""
 
     STATUS_REGISTER = 103
     EMPTY_REGISTER = 105
+    CHARGING = 1
     DISCHARGING = 2
     MINUTES_PER_HOUR = 60
     INVALID_MINUTES = 0xFFFF
 
-    def __init__(self):
+    def __init__(self, name: FieldName):
         super().__init__(
-            FieldName.TIME_REMAINING,
+            name,
             self.STATUS_REGISTER,
             self.EMPTY_REGISTER - self.STATUS_REGISTER + 1,
         )
 
-    def parse(self, data: bytes) -> float | None:
-        status, _, minutes = struct.unpack(">HHH", data)
-        if status != self.DISCHARGING or minutes == self.INVALID_MINUTES:
-            return None
-        # TIME_REMAINING is expressed in hours across this library.
-        return minutes / self.MINUTES_PER_HOUR
+    def parse(self, data: bytes) -> float | int | None:
+        status, to_full, to_empty = struct.unpack(">HHH", data)
+        if self.name == FieldName.TIME_TO_FULL.value:
+            if status == self.CHARGING and to_full != self.INVALID_MINUTES:
+                return to_full
+        elif status == self.DISCHARGING and to_empty != self.INVALID_MINUTES:
+            # TIME_REMAINING is expressed in hours across this library.
+            return to_empty / self.MINUTES_PER_HOUR
+        return None
 
 
 class AC180P(BaseDeviceV2):
@@ -59,10 +63,11 @@ class AC180P(BaseDeviceV2):
         return mode
 
     def __init__(self):
-        estimate = DischargeTimeField()
+        estimate = BatteryEstimateField(FieldName.TIME_REMAINING)
         super().__init__(
             [
                 estimate,
+                BatteryEstimateField(FieldName.TIME_TO_FULL),
                 UIntField(FieldName.DC_OUTPUT_POWER, 140),
                 UIntField(FieldName.AC_OUTPUT_POWER, 142),
                 UIntField(FieldName.DC_INPUT_POWER, 144),
